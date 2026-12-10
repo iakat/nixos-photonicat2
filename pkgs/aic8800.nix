@@ -22,7 +22,7 @@ stdenv.mkDerivation {
     owner = "radxa-pkg";
     repo = "aic8800";
     rev = "5a7b23b5e0b4f984718dedfa92bb4d85fa94be73";
-    hash = "sha256-7p3aa4gR622icOaSQKNtgp974f2ijGxa/l3I2+8RIYo=";
+    hash = "sha256-F/j0bSJ4LSeIALufni8xbg1R5epdvpX4SN3tV085bg8=";
   };
 
   outputs = [
