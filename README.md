@@ -80,8 +80,8 @@ ls result/sd-image/
 # nixos-photonicat2-sd-lts-<version>.img.zst
 ```
 
-Prebuilt images come from GitHub Actions (see [CI](#ci)). Download them from
-the workflow run's artifacts, or from the release for a `v*` tag.
+Prebuilt images come from GitHub Actions (see [CI](#ci)): every run publishes
+a release with all images, so grab the newest one from the Releases page.
 
 ### Quick test: the example image
 
@@ -274,12 +274,21 @@ nix fmt
 | Workflow | Trigger | Does |
 |---|---|---|
 | `ci.yml` | push to `main`, PRs | `nix flake check` (all systems eval; lint and kernel-series checks) + formatting; native aarch64 U-Boot build (artifact `u-boot-rockchip`) |
-| `images.yml` | push to `main`, `v*` tags, manual | Installer and example images, SD + eMMC, for `lts` and `latest` on `ubuntu-24.04-arm` (native); one artifact per image + `SHA256SUMS`. On `v*` tags: GitHub release with all images |
+| `images.yml` | push to `main`, `v*` tags, manual | Installer and example images, SD + eMMC, for `lts` and `latest` on `ubuntu-24.04-arm` (native); one artifact per image. Every successful run publishes a GitHub release (see below) |
 
 Both use `.github/actions/install-lix`, which installs Lix. The image job
 asks the runner for `builtins.currentSystem` and builds
 `packages.<that>.…`. On an x86_64 runner (or locally under
 [`act`](https://github.com/nektos/act)) it cross-compiles instead.
+
+Each successful image run publishes a GitHub release. The assets are every
+image, `SHA256SUMS` and `manifest.json` (commit, workflow run, kernel versions,
+and each image's file name, size and SHA-256). The notes list the images in a
+table.
+
+* `v*` tag: a normal release for that tag.
+* Anything else: a pre-release `build-<run number>` at that commit. Releases
+  are never deleted automatically.
 
 The image jobs cache the Nix store between runs with
 [`cache-nix-action`](https://github.com/nix-community/cache-nix-action), one

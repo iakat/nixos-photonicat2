@@ -1,7 +1,9 @@
 name: Images
 
-# Builds the SD-card and eMMC disk images for both kernels. On a v* tag the
-# images are attached to a GitHub release.
+# Builds the SD-card and eMMC disk images (installer + example) for both
+# kernels and publishes every successful run as a GitHub release:
+#   v* tag    -> release for that tag
+#   otherwise -> pre-release build-<run number>
 
 on:
   push:
@@ -100,7 +102,17 @@ jobs:
           for p in "${paths[@]}"; do cp -L "$p"/sd-image/*.img.zst out/; done
           chmod u+w out/*
           (cd out && sha256sum ./*.img.zst > "SHA256SUMS-${KERNEL}")
+
+          kernel_version=$(nix eval --raw "$(pkg "kernel-${KERNEL}").version")
+          for f in out/*.img.zst; do
+            jq -n --arg file "${f##*/}" \
+              --arg sha256 "$(sha256sum "$f" | cut -d' ' -f1)" \
+              --argjson size "$(stat -c %s "$f")" \
+              '{file: $file, sha256: $sha256, size: $size}'
+          done | jq -s --arg kernel "$KERNEL" --arg version "$kernel_version" \
+            '{kernel: $kernel, kernel_version: $version, images: .}' > "out/manifest-${KERNEL}.json"
           ls -la out/
+          cat "out/manifest-${KERNEL}.json"
 
       - name: Upload SD image
         uses: actions/upload-artifact@v4
@@ -134,16 +146,17 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
-      - name: Upload checksums
+      - name: Upload checksums and manifest
         uses: actions/upload-artifact@v4
         with:
-          name: sha256sums-${{ matrix.kernel }}
-          path: out/SHA256SUMS-*
+          name: meta-${{ matrix.kernel }}
+          path: |
+            out/SHA256SUMS-*
+            out/manifest-*.json
           if-no-files-found: error
 
   release:
-    name: Attach images to release
-    if: startsWith(github.ref, 'refs/tags/v')
+    name: Publish release
     needs: build
     runs-on: ubuntu-24.04
     permissions:
@@ -153,13 +166,44 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+
+      - name: Write manifest.json and SHA256SUMS
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          cd dist
+          cat SHA256SUMS-* > SHA256SUMS
+          jq -s --arg commit "$GITHUB_SHA" --arg ref "$REF_NAME" \
+            --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            '{commit: $commit, ref: $ref, run: $run, kernels: .}' manifest-*.json > manifest.json
+          rm SHA256SUMS-* manifest-*.json
+          cat manifest.json
+          ls -la
+
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          ls -la dist/
-          gh release create "$TAG" dist/* \
-            --repo "$GITHUB_REPOSITORY" \
-            --title "$TAG" \
-            --generate-notes
+          set -euo pipefail
+          if [[ "$REF" == refs/tags/v* ]]; then
+            tag="$REF_NAME"; title="$REF_NAME"; flags=(--generate-notes)
+          else
+            tag="build-${GITHUB_RUN_NUMBER}"
+            title="Build ${GITHUB_RUN_NUMBER} (${REF_NAME} @ ${GITHUB_SHA::7})"
+            flags=(--prerelease --target "$GITHUB_SHA")
+          fi
+          {
+            echo "Commit: \`${GITHUB_SHA}\` · [workflow run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)"
+            echo
+            echo "| Image | Kernel | Size | SHA-256 |"
+            echo "|---|---|---|---|"
+            jq -r '.kernels[] | .kernel_version as $v | .images[]
+              | "| `\(.file)` | \($v) | \(.size / 1048576 | floor) MiB | `\(.sha256)` |"' dist/manifest.json
+            echo
+            echo "Flash with: \`zstdcat <image>.img.zst | sudo dd of=/dev/<disk> bs=4M conv=fsync\` (see README)."
+          } > notes.md
+          gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" \
+            --title "$title" --notes-file notes.md "${flags[@]}"

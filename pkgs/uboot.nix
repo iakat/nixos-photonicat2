@@ -16,7 +16,10 @@ buildUBoot {
     owner = "u-boot";
     repo = "u-boot";
     tag = "v2026.04";
-    hash = "sha256-LobC22bYpHVGZd5G8IugfcmHacVaHH0aNe3zQG7LJv0=";
+    # GitHub's on-demand archive for this repo times out (504) regularly;
+    # a shallow clone doesn't.
+    forceFetchGit = true;
+    hash = "sha256-rRw3rtZYVmXYy22QJZY+wWymgxItzRi3axnrNt29ga4=";
   };
 
   defconfig = "photonicat2-rk3576_defconfig";
