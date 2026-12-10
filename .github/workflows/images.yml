@@ -1,0 +1,165 @@
+name: Images
+
+# Builds the SD-card and eMMC disk images for both kernels. On a v* tag the
+# images are attached to a GitHub release.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      kernel:
+        description: Kernel to build images for
+        type: choice
+        options: [both, lts, latest]
+        default: both
+
+permissions:
+  contents: read
+
+concurrency:
+  group: images-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  matrix:
+    name: Select kernels
+    runs-on: ubuntu-24.04
+    outputs:
+      kernels: ${{ steps.pick.outputs.kernels }}
+    steps:
+      - id: pick
+        env:
+          KERNEL: ${{ inputs.kernel || 'both' }}
+        run: |
+          case "$KERNEL" in
+            both) echo 'kernels=["lts","latest"]' >> "$GITHUB_OUTPUT" ;;
+            *) echo "kernels=[\"$KERNEL\"]" >> "$GITHUB_OUTPUT" ;;
+          esac
+
+  build:
+    name: Images (${{ matrix.kernel }} kernel)
+    needs: matrix
+    # Native aarch64: no cross-compilation, cache.nixos.org hits for aarch64.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      actions: write # purge superseded Nix store caches
+    strategy:
+      fail-fast: false
+      matrix:
+        kernel: ${{ fromJSON(needs.matrix.outputs.kernels) }}
+    steps:
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h /
+
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/install-lix
+
+      # Restores the previous run's kernel, out-of-tree modules and U-Boot;
+      # everything else comes from cache.nixos.org.
+      - name: Restore Nix store cache
+        uses: nix-community/cache-nix-action@v7
+        with:
+          primary-key: nix-images-${{ runner.arch }}-${{ matrix.kernel }}-${{ hashFiles('flake.lock', '**/*.nix', 'patches/**', 'dts/**') }}
+          restore-prefixes-first-match: nix-images-${{ runner.arch }}-${{ matrix.kernel }}-
+          # Before saving, drop everything not rooted in .gcroots/.
+          gc-max-store-size-linux: 1G
+          purge: true
+          purge-prefixes: nix-images-${{ runner.arch }}-${{ matrix.kernel }}-
+          purge-created: 0
+          purge-primary-key: never
+
+      - name: Build images
+        env:
+          KERNEL: ${{ matrix.kernel }}
+        run: |
+          set -euo pipefail
+          # aarch64 runners build natively; x86_64 (e.g. under act) cross-compiles.
+          system=$(nix eval --impure --raw --expr builtins.currentSystem)
+          pkg() { echo ".#packages.${system}.$1"; }
+
+          # GC roots for the cache: our own (slow) builds only.
+          nix build -L --out-link .gcroots/board \
+            "$(pkg "kernel-${KERNEL}")" \
+            "$(pkg "photonicat-pm-${KERNEL}")" \
+            "$(pkg "aic8800-usb-${KERNEL}")" \
+            "$(pkg uboot)"
+
+          mapfile -t paths < <(nix build -L --no-link --print-out-paths \
+            "$(pkg "sd-image-${KERNEL}")" \
+            "$(pkg "emmc-image-${KERNEL}")" \
+            "$(pkg "example-sd-image-${KERNEL}")" \
+            "$(pkg "example-emmc-image-${KERNEL}")")
+          mkdir -p out
+          for p in "${paths[@]}"; do cp -L "$p"/sd-image/*.img.zst out/; done
+          chmod u+w out/*
+          (cd out && sha256sum ./*.img.zst > "SHA256SUMS-${KERNEL}")
+          ls -la out/
+
+      - name: Upload SD image
+        uses: actions/upload-artifact@v4
+        with:
+          name: nixos-photonicat2-sd-${{ matrix.kernel }}
+          path: out/nixos-photonicat2-sd-*.img.zst
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Upload eMMC image
+        uses: actions/upload-artifact@v4
+        with:
+          name: nixos-photonicat2-emmc-${{ matrix.kernel }}
+          path: out/nixos-photonicat2-emmc-*.img.zst
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Upload example SD image
+        uses: actions/upload-artifact@v4
+        with:
+          name: nixos-photonicat2-example-sd-${{ matrix.kernel }}
+          path: out/nixos-photonicat2-example-sd-*.img.zst
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Upload example eMMC image
+        uses: actions/upload-artifact@v4
+        with:
+          name: nixos-photonicat2-example-emmc-${{ matrix.kernel }}
+          path: out/nixos-photonicat2-example-emmc-*.img.zst
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Upload checksums
+        uses: actions/upload-artifact@v4
+        with:
+          name: sha256sums-${{ matrix.kernel }}
+          path: out/SHA256SUMS-*
+          if-no-files-found: error
+
+  release:
+    name: Attach images to release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          ls -la dist/
+          gh release create "$TAG" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$TAG" \
+            --generate-notes

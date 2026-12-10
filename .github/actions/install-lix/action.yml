@@ -1,0 +1,42 @@
+name: Install Lix
+description: >
+  Install Lix (https://lix.systems) with flakes enabled. Uses the systemd
+  daemon on normal runners and falls back to a root-only install where there
+  is no systemd (e.g. containers under `act`).
+
+inputs:
+  extra-conf:
+    description: Extra lines for nix.conf
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Install Lix
+      shell: bash
+      env:
+        EXTRA_CONF: ${{ inputs.extra-conf }}
+      run: |
+        set -euo pipefail
+        planner=()
+        if [[ ! -d /run/systemd/system ]]; then
+          planner=(linux --init none)
+        fi
+        sudo_cmd=()
+        if [[ "$(id -u)" != 0 ]]; then
+          sudo_cmd=(sudo)
+        fi
+        conf=$(printf '%s\n' \
+          "max-jobs = auto" \
+          "trusted-users = root $(id -un)" \
+          "accept-flake-config = false" \
+          "$EXTRA_CONF")
+        curl -sSfL --retry 5 https://install.lix.systems/lix -o "$RUNNER_TEMP/lix-install.sh"
+        "${sudo_cmd[@]}" sh "$RUNNER_TEMP/lix-install.sh" install "${planner[@]}" \
+          --no-confirm --extra-conf "$conf"
+        echo "/nix/var/nix/profiles/default/bin" >> "$GITHUB_PATH"
+
+    - name: Show Lix version
+      shell: bash
+      run: nix --version

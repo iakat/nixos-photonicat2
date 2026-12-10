@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+/*
+ * Photonicat 2 additions that only apply on top of the 7.x patch set
+ * (patches/linux/7.3). Appended verbatim to rk3576-photonicat2.dts by
+ * scripts/gen-dts-patches.sh.
+ *
+ * - pd_gpu is labelled by rk3576-0016; feeding it vdd_gpu_s0 lets the
+ *   pmdomain core enable the rail before powering the domain. Without it
+ *   a deferred panfrost probe can hit a dead domain and SError-panic.
+ * - rknn_* nodes come from rk3576-npu-v14 (rocket accel driver).
+ */
+
+&pd_gpu {
+	domain-supply = <&vdd_gpu_s0>;
+};
+
+&pd_npu {
+	domain-supply = <&vdd_npu_s0>;
+};
+
+&rknn_core_0 {
+	npu-supply = <&vdd_npu_s0>;
+	status = "okay";
+};
+
+&rknn_mmu_0 {
+	status = "okay";
+};
+
+&rknn_core_1 {
+	npu-supply = <&vdd_npu_s0>;
+	status = "okay";
+};
+
+&rknn_mmu_1 {
+	status = "okay";
+};
