@@ -1,0 +1,369 @@
+name: Build
+
+# One pipeline, each kernel compiled once per run (and not at all when a
+# cache already has it):
+#
+#   board (per kernel)      kernel + drivers + U-Boot; exported as an artifact
+#     ├─ images (per kernel × profile, parallel)   import board, build SD + eMMC
+#     │    └─ release       every image + SHA256SUMS + manifest.json
+#     └─ cache              publish the board packages to the binary cache
+#
+# Reuse across runs: our own binary cache (GitHub Pages) and a per-kernel
+# GitHub Actions cache of the Nix store (cache-nix-action).
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      kernel:
+        description: Kernel(s) to build
+        type: choice
+        options: [both, lts, latest]
+        default: both
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  # Never cancel a build of main or a tag halfway through a kernel compile.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  kernels:
+    name: Select kernels
+    runs-on: ubuntu-24.04
+    outputs:
+      list: ${{ steps.pick.outputs.list }}
+    steps:
+      - id: pick
+        env:
+          KERNEL: ${{ inputs.kernel || 'both' }}
+        run: |
+          case "$KERNEL" in
+            both) echo 'list=["lts","latest"]' >> "$GITHUB_OUTPUT" ;;
+            *) echo "list=[\"$KERNEL\"]" >> "$GITHUB_OUTPUT" ;;
+          esac
+
+  board:
+    name: Board packages (${{ matrix.kernel }})
+    needs: kernels
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      actions: write # purge superseded Nix store caches
+    outputs:
+      signed: ${{ steps.export.outputs.signed }}
+    strategy:
+      fail-fast: false
+      matrix:
+        kernel: ${{ fromJSON(needs.kernels.outputs.list) }}
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h /
+
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/install-lix
+
+      - name: Restore Nix store cache
+        uses: nix-community/cache-nix-action@v7
+        with:
+          primary-key: nix-board-${{ runner.arch }}-${{ matrix.kernel }}-${{ hashFiles('flake.lock', 'overlay.nix', 'pkgs/**', 'patches/**', 'dts/**') }}
+          restore-prefixes-first-match: nix-board-${{ runner.arch }}-${{ matrix.kernel }}-
+          # Before saving, drop everything not rooted in .gcroots/.
+          gc-max-store-size-linux: 1G
+          purge: true
+          purge-prefixes: nix-board-${{ runner.arch }}-${{ matrix.kernel }}-
+          purge-created: 0
+          purge-primary-key: never
+
+      - name: Build kernel, drivers and U-Boot
+        env:
+          KERNEL: ${{ matrix.kernel }}
+        run: |
+          set -euo pipefail
+          # aarch64 runners build natively; x86_64 (e.g. under act) cross-compiles.
+          system=$(nix eval --impure --raw --expr builtins.currentSystem)
+          pkg() { echo ".#packages.${system}.$1"; }
+          nix build -L --out-link .gcroots/board --print-out-paths \
+            "$(pkg "kernel-${KERNEL}")^*" \
+            "$(pkg "photonicat-pm-${KERNEL}")^*" \
+            "$(pkg "aic8800-usb-${KERNEL}")^*" \
+            "$(pkg uboot)" \
+            "$(pkg rk3576-blobs)" \
+            "$(pkg usb-hub-watchdog)" \
+            "$(pkg flash-tools)" | tee "$RUNNER_TEMP/paths"
+
+      - name: Export (signed if NIX_SIGNING_KEY is set)
+        id: export
+        env:
+          NIX_SIGNING_KEY: ${{ secrets.NIX_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          dest="file://$PWD/board?compression=zstd"
+          if [[ -n "$NIX_SIGNING_KEY" ]]; then
+            key="$RUNNER_TEMP/signing-key"
+            (umask 077; printf '%s' "$NIX_SIGNING_KEY" > "$key")
+            dest+="&secret-key=$key"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::NIX_SIGNING_KEY is not set: exporting unsigned, the binary cache won't be published."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+          mapfile -t paths < "$RUNNER_TEMP/paths"
+          nix copy --to "$dest" "${paths[@]}"
+          rm -f "$RUNNER_TEMP/signing-key"
+
+          # nix copy brings the whole closure; keep only what cache.nixos.org lacks.
+          for ni in board/*.narinfo; do
+            hash=$(basename "$ni" .narinfo)
+            if curl -sfI "https://cache.nixos.org/${hash}.narinfo" > /dev/null; then
+              rm -f "board/$(sed -n 's/^URL: //p' "$ni")" "$ni"
+            fi
+          done
+          du -sh board
+          ls board
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: board-${{ matrix.kernel }}
+          path: |
+            board/*.narinfo
+            board/nar/
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
+  images:
+    name: Images (${{ matrix.profile }}, ${{ matrix.kernel }})
+    needs: [kernels, board]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        kernel: ${{ fromJSON(needs.kernels.outputs.list) }}
+        profile: [installer, example]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/install-lix
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: board-${{ matrix.kernel }}
+          path: board
+
+      - name: Import board packages
+        run: |
+          set -euo pipefail
+          mapfile -t paths < <(sed -n 's/^StorePath: //p' board/*.narinfo)
+          # Built by this run's board job; signatures are checked when
+          # publishing, not here.
+          nix copy --no-check-sigs --from "file://$PWD/board" "${paths[@]}"
+          rm -rf board
+
+      - name: Build SD and eMMC images
+        id: images
+        env:
+          KERNEL: ${{ matrix.kernel }}
+          PROFILE: ${{ matrix.profile }}
+        run: |
+          set -euo pipefail
+          system=$(nix eval --impure --raw --expr builtins.currentSystem)
+          prefix=""
+          [[ "$PROFILE" == example ]] && prefix="example-"
+          echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
+
+          mapfile -t paths < <(nix build -L --no-link --print-out-paths \
+            ".#packages.${system}.${prefix}sd-image-${KERNEL}" \
+            ".#packages.${system}.${prefix}emmc-image-${KERNEL}")
+          mkdir -p out
+          for p in "${paths[@]}"; do cp -L "$p"/sd-image/*.img.zst out/; done
+          chmod u+w out/*
+
+          id="${PROFILE}-${KERNEL}"
+          (cd out && sha256sum ./*.img.zst > "SHA256SUMS-${id}")
+          kernel_version=$(nix eval --raw ".#packages.${system}.kernel-${KERNEL}.version")
+          for f in out/*.img.zst; do
+            jq -n --arg file "${f##*/}" \
+              --arg sha256 "$(sha256sum "$f" | cut -d' ' -f1)" \
+              --argjson size "$(stat -c %s "$f")" \
+              '{file: $file, sha256: $sha256, size: $size}'
+          done | jq -s --arg kernel "$KERNEL" --arg version "$kernel_version" --arg profile "$PROFILE" \
+            '{profile: $profile, kernel: $kernel, kernel_version: $version, images: .}' > "out/manifest-${id}.json"
+          ls -la out/
+
+      - name: Upload SD image
+        uses: actions/upload-artifact@v4
+        with:
+          name: nixos-photonicat2-${{ steps.images.outputs.prefix }}sd-${{ matrix.kernel }}
+          path: out/nixos-photonicat2-${{ steps.images.outputs.prefix }}sd-*.img.zst
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Upload eMMC image
+        uses: actions/upload-artifact@v4
+        with:
+          name: nixos-photonicat2-${{ steps.images.outputs.prefix }}emmc-${{ matrix.kernel }}
+          path: out/nixos-photonicat2-${{ steps.images.outputs.prefix }}emmc-*.img.zst
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Upload checksums and manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: meta-${{ matrix.profile }}-${{ matrix.kernel }}
+          path: |
+            out/SHA256SUMS-*
+            out/manifest-*.json
+          if-no-files-found: error
+
+  cache:
+    name: Publish binary cache
+    needs: board
+    if: github.event_name != 'pull_request' && needs.board.outputs.signed == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: board-*
+          path: new
+          merge-multiple: true
+
+      - name: Upload new NARs and update the Pages branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          owner="${GITHUB_REPOSITORY%%/*}"
+          repo="${GITHUB_REPOSITORY#*/}"
+          pages_url="https://${owner,,}.github.io/${repo}"
+
+          # The Pages branch holds every narinfo ever published.
+          if git ls-remote --exit-code --heads origin nix-cache > /dev/null; then
+            git fetch --depth 1 origin nix-cache
+            git worktree add site FETCH_HEAD
+            git -C site switch -C nix-cache
+          else
+            git worktree add --orphan -b nix-cache site
+          fi
+
+          # Only paths the cache doesn't have yet; an existing narinfo already
+          # points at its NAR in an earlier release.
+          fresh=()
+          for ni in new/*.narinfo; do
+            [[ -e "site/${ni##*/}" ]] || fresh+=("$ni")
+          done
+          echo "${#fresh[@]} new store paths"
+
+          if ((${#fresh[@]})); then
+            tag="nix-cache-$(date -u +%Y-%m)"
+            gh release view "$tag" > /dev/null 2>&1 ||
+              gh release create "$tag" --latest=false \
+                --title "Nix binary cache ($(date -u +%Y-%m))" \
+                --notes "NAR files for the Nix binary cache at ${pages_url}. Use it as a substituter (see README); these files aren't meant to be downloaded by hand."
+            have=$(gh release view "$tag" --json assets --jq '.assets[].name')
+            nars=()
+            for ni in "${fresh[@]}"; do
+              nar=$(sed -n 's|^URL: nar/||p' "$ni")
+              grep -qxF "$nar" <<< "$have" || nars+=("new/nar/$nar")
+              sed "s|^URL: nar/|URL: https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/|" \
+                "$ni" > "site/${ni##*/}"
+            done
+            if ((${#nars[@]})); then
+              gh release upload "$tag" "${nars[@]}"
+            fi
+          fi
+
+          printf 'StoreDir: /nix/store\nWantMassQuery: 1\nPriority: 50\n' > site/nix-cache-info
+          touch site/.nojekyll
+          count=$(find site -maxdepth 1 -name '*.narinfo' | wc -l)
+          cat > site/index.html <<EOF
+          <!doctype html>
+          <meta charset="utf-8">
+          <title>${repo} Nix binary cache</title>
+          <h1>${repo} Nix binary cache</h1>
+          <p>Signed Nix binary cache for the Photonicat 2 packages (${count} store paths).
+          NAR files are served from this repository's <code>nix-cache-*</code> releases.</p>
+          <pre>substituters = ${pages_url}
+          trusted-public-keys = $(cat .github/cache-public-key)</pre>
+          <p><a href="https://github.com/${GITHUB_REPOSITORY}">Source</a> ·
+          <a href="https://github.com/${GITHUB_REPOSITORY}/releases">Images and releases</a></p>
+          EOF
+
+          cd site
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Pages branch unchanged"
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "Cache update for ${GITHUB_SHA::7} (${#fresh[@]} new paths)"
+          git push origin nix-cache
+
+  release:
+    name: Publish release
+    needs: images
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "{nixos-photonicat2-*,meta-*}"
+          path: dist
+          merge-multiple: true
+
+      - name: Write manifest.json and SHA256SUMS
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          cd dist
+          cat SHA256SUMS-* > SHA256SUMS
+          jq -s --arg commit "$GITHUB_SHA" --arg ref "$REF_NAME" \
+            --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            '{commit: $commit, ref: $ref, run: $run, builds: (sort_by(.profile, .kernel))}' \
+            manifest-*.json > manifest.json
+          rm SHA256SUMS-* manifest-*.json
+          cat manifest.json
+          ls -la
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$REF" == refs/tags/v* ]]; then
+            tag="$REF_NAME"; title="$REF_NAME"; flags=(--generate-notes)
+          else
+            tag="build-${GITHUB_RUN_NUMBER}"
+            title="Build ${GITHUB_RUN_NUMBER} (${REF_NAME} @ ${GITHUB_SHA::7})"
+            flags=(--prerelease --target "$GITHUB_SHA")
+          fi
+          {
+            echo "Commit: \`${GITHUB_SHA}\` · [workflow run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)"
+            echo
+            echo "| Image | Profile | Kernel | Size | SHA-256 |"
+            echo "|---|---|---|---|---|"
+            jq -r '.builds[] | .profile as $p | .kernel_version as $v | .images[]
+              | "| `\(.file)` | \($p) | \($v) | \(.size / 1048576 | floor) MiB | `\(.sha256)` |"' dist/manifest.json
+            echo
+            echo "Flash with: \`zstdcat <image>.img.zst | sudo dd of=/dev/<disk> bs=4M conv=fsync\` (see README)."
+          } > notes.md
+          gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" \
+            --title "$title" --notes-file notes.md "${flags[@]}"

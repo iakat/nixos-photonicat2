@@ -3,7 +3,7 @@
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
-  # Prebuilt kernels, drivers and U-Boot (published by .github/workflows/cache.yml).
+  # Prebuilt kernels, drivers and U-Boot (published by .github/workflows/build.yml).
   # Keep in sync with .github/cache-public-key and modules/photonicat2.nix.
   nixConfig = {
     extra-substituters = [ "https://iakat.github.io/nixos-photonicat2" ];

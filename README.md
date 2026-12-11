@@ -100,7 +100,7 @@ Setup (once):
 2. Add the signing key as the Actions secret `NIX_SIGNING_KEY` (*Settings →
    Secrets and variables → Actions*). Its public half is
    `.github/cache-public-key`.
-3. After the first `Binary cache` run has created the `nix-cache` branch:
+3. After the first `Build` run has created the `nix-cache` branch:
    *Settings → Pages → Deploy from a branch → `nix-cache` / (root)*.
 
 Without the secret, the workflow still builds everything but doesn't publish.
@@ -319,39 +319,53 @@ nix fmt
 
 | Workflow | Trigger | Does |
 |---|---|---|
-| `ci.yml` | push to `main`, PRs | `nix flake check` (all systems eval; lint and kernel-series checks) + formatting; native aarch64 U-Boot build (artifact `u-boot-rockchip`) |
-| `cache.yml` | push to `main`, manual | Builds the board packages for both kernels on `ubuntu-24.04-arm`, signs them, and publishes the binary cache (see [Binary cache](#binary-cache)) |
-| `images.yml` | push to `main`, `v*` tags, manual | Installer and example images, SD + eMMC, for `lts` and `latest` on `ubuntu-24.04-arm` (native); one artifact per image. Every successful run publishes a GitHub release (see below) |
+| `ci.yml` | push to `main`, PRs | `nix flake check` (all systems eval; lint and kernel-series checks) + formatting |
+| `build.yml` | push to `main`, `v*` tags, PRs, manual | Board packages, images, binary cache and releases (below) |
 
-Both use `.github/actions/install-lix`, which installs Lix. The image job
-asks the runner for `builtins.currentSystem` and builds
-`packages.<that>.…`. On an x86_64 runner (or locally under
-[`act`](https://github.com/nektos/act)) it cross-compiles instead.
+`build.yml` compiles each kernel once per run, and not at all when it is
+already cached:
 
-Each successful image run publishes a GitHub release. The assets are every
-image, `SHA256SUMS` and `manifest.json` (commit, workflow run, kernel versions,
-and each image's file name, size and SHA-256). The notes list the images in a
-table.
+```
+board (lts, latest)                kernel + drivers + U-Boot → artifact
+ ├─ images (kernel × profile)      4 parallel jobs import it, build SD + eMMC
+ │   └─ release                    every image + SHA256SUMS + manifest.json
+ └─ cache                          publish to the binary cache
+```
+
+Everything runs natively on `ubuntu-24.04-arm` and uses
+`.github/actions/install-lix`, which installs Lix and adds this repo's own
+binary cache as a substituter. On an x86_64 runner (or locally under
+[`act`](https://github.com/nektos/act)) the board job cross-compiles instead.
+
+Reuse between runs, in order:
+
+1. **The binary cache** (once it is set up): an unchanged kernel is
+   downloaded, not built.
+2. **The Actions cache**: the board job saves its Nix store with
+   [`cache-nix-action`](https://github.com/nix-community/cache-nix-action),
+   one cache per kernel. Only our own builds are rooted under `.gcroots/`;
+   everything else is garbage-collected before saving, since cache.nixos.org
+   has it. Superseded caches for the same kernel are purged.
+
+Runs on `main` and tags are never cancelled by a newer push (a kernel
+compile would be thrown away); only superseded PR runs are.
+
+Each successful run on `main` or a tag publishes a GitHub release. The
+assets are every image, `SHA256SUMS` and `manifest.json` (commit, workflow
+run, kernel versions, and each image's file name, size and SHA-256). The
+notes list the images in a table.
 
 * `v*` tag: a normal release for that tag.
 * Anything else: a pre-release `build-<run number>` at that commit. Releases
   are never deleted automatically.
 
-The image jobs cache the Nix store between runs with
-[`cache-nix-action`](https://github.com/nix-community/cache-nix-action), one
-cache per kernel. Only our own builds (kernel, photonicat-pm, aic8800, U-Boot)
-are rooted under `.gcroots/`. Everything else is garbage-collected before
-saving, since cache.nixos.org has it anyway. That keeps each cache small.
-Superseded caches for the same kernel are purged, so you don't pile up
-old ones.
-
-Run the image workflow by hand from the Actions tab (*Images → Run workflow*)
-and pick `lts`, `latest` or `both`.
+PRs build everything but publish nothing. Run it by hand from the Actions tab
+(*Build → Run workflow*) and pick `lts`, `latest` or `both`.
 
 Local test with `act`:
 
 ```sh
-nix shell nixpkgs#act -c act workflow_dispatch -W .github/workflows/images.yml \
+nix shell nixpkgs#act -c act workflow_dispatch -W .github/workflows/build.yml \
   -P ubuntu-24.04=catthehacker/ubuntu:act-24.04 \
   -P ubuntu-24.04-arm=catthehacker/ubuntu:act-24.04 \
   --input kernel=lts --artifact-server-path /tmp/act-artifacts

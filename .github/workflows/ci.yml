@@ -28,20 +28,3 @@ jobs:
         run: |
           nix fmt
           git diff --exit-code
-
-  uboot:
-    name: U-Boot (native aarch64)
-    runs-on: ubuntu-24.04-arm
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/install-lix
-      - name: Build U-Boot
-        run: |
-          system=$(nix eval --impure --raw --expr builtins.currentSystem)
-          nix build ".#packages.${system}.uboot" -L
-          ls -la result/
-      - uses: actions/upload-artifact@v4
-        with:
-          name: u-boot-rockchip
-          path: result/u-boot-rockchip.bin
-          if-no-files-found: error

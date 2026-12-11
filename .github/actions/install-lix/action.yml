@@ -9,6 +9,12 @@ inputs:
     description: Extra lines for nix.conf
     required: false
     default: ""
+  repo-cache:
+    description: >
+      Also substitute from this repository's own binary cache on GitHub Pages
+      (key in .github/cache-public-key). Harmless while the cache doesn't exist.
+    required: false
+    default: "true"
 
 runs:
   using: composite
@@ -17,8 +23,14 @@ runs:
       shell: bash
       env:
         EXTRA_CONF: ${{ inputs.extra-conf }}
+        REPO_CACHE: ${{ inputs.repo-cache }}
       run: |
         set -euo pipefail
+        if [[ "$REPO_CACHE" == true && -f .github/cache-public-key ]]; then
+          owner="${GITHUB_REPOSITORY%%/*}"
+          EXTRA_CONF+=$'\n'"extra-substituters = https://${owner,,}.github.io/${GITHUB_REPOSITORY#*/}"
+          EXTRA_CONF+=$'\n'"extra-trusted-public-keys = $(cat .github/cache-public-key)"
+        fi
         planner=()
         if [[ ! -d /run/systemd/system ]]; then
           planner=(linux --init none)
