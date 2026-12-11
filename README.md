@@ -65,6 +65,51 @@ nixosConfigurations.photonicat2-[example-]{sd,emmc}-image-{lts,latest}[-cross]
 aarch64: `aarch64-linux` builds natively; `x86_64-linux` cross-compiles. The
 `-cross` NixOS configurations build on x86_64.
 
+## Binary cache
+
+CI publishes a signed Nix binary cache containing only this flake's own
+packages: both kernels (all outputs), photonicat-pm, aic8800 (driver and
+firmware), U-Boot, the blobs and the small tools. Everything else already
+comes from cache.nixos.org.
+
+```
+substituters      = https://iakat.github.io/nixos-photonicat2
+trusted-public-keys = iakat-photonicat2-1:gQXiF6ErJk8QUE2J9ViOSou3C3zXZt2kZSFhSoc/eIo=
+```
+
+* `nix build` on this flake: Nix offers the cache from the flake's `nixConfig`;
+  answer yes, or pass `--accept-flake-config`.
+* On a NixOS system: `hardware.photonicat2.binaryCache.enable = true;` adds
+  it to `nix.settings`. The example image has it on, so `nixos-rebuild` on the
+  board doesn't compile kernels.
+* Hits need the same nixpkgs as this flake's `flake.lock`. If you set
+  `inputs.photonicat2.inputs.nixpkgs.follows = "nixpkgs"`, the kernel is
+  built from *your* nixpkgs and won't be in the cache. Only native
+  `aarch64-linux` builds are cached, not the x86_64 cross builds.
+
+How it is hosted: GitHub Pages (branch `nix-cache`) serves `nix-cache-info`
+and the small `.narinfo` files. Each `.narinfo` points at its NAR by absolute
+URL, as an asset of a monthly `nix-cache-YYYY-MM` release. Pages therefore
+redirects to release files, and never comes near its size limits. Nothing is
+ever deleted.
+
+Setup (once):
+
+1. The repository must be **public**. Nix fetches anonymously, and private
+   Pages and release assets need authentication.
+2. Add the signing key as the Actions secret `NIX_SIGNING_KEY` (*Settings →
+   Secrets and variables → Actions*). Its public half is
+   `.github/cache-public-key`.
+3. After the first `Binary cache` run has created the `nix-cache` branch:
+   *Settings → Pages → Deploy from a branch → `nix-cache` / (root)*.
+
+Without the secret, the workflow still builds everything but doesn't publish.
+
+To rotate the key: generate one with `nix key generate-secret --key-name
+iakat-photonicat2-2`, update the secret, `.github/cache-public-key` and
+`nixConfig` in `flake.nix`. Old paths stay signed by the old key, so keep the
+old public key in `extra-trusted-public-keys` as well.
+
 ## Building images
 
 Requires Nix or [Lix](https://lix.systems) with flakes enabled.
@@ -223,6 +268,7 @@ machine: `nixos-rebuild switch --flake .#pcat --target-host root@pcat`.
 | `hardware.photonicat2.pmu.enable` | `true` | photonicat-pm: battery, charger, RTC, fan, LEDs, power button |
 | `hardware.photonicat2.pmu.buttonMode` | `null` | `poweroff` / `input` / `ignore` (`null` = driver default `poweroff`) |
 | `hardware.photonicat2.wifi.enable` | `true` | AIC8800 USB Wi-Fi + BT driver and firmware |
+| `hardware.photonicat2.binaryCache.enable` | `false` | Add this flake's binary cache to `nix.settings` |
 | `hardware.photonicat2.usbHubWatchdog.enable` | `true` | Rebind the onboard GL3523 hubs if a warm reboot half-attached them |
 | `hardware.photonicat2.image.target` | `"sd"` | Image module only: `"sd"` or `"emmc"` labels |
 
@@ -274,6 +320,7 @@ nix fmt
 | Workflow | Trigger | Does |
 |---|---|---|
 | `ci.yml` | push to `main`, PRs | `nix flake check` (all systems eval; lint and kernel-series checks) + formatting; native aarch64 U-Boot build (artifact `u-boot-rockchip`) |
+| `cache.yml` | push to `main`, manual | Builds the board packages for both kernels on `ubuntu-24.04-arm`, signs them, and publishes the binary cache (see [Binary cache](#binary-cache)) |
 | `images.yml` | push to `main`, `v*` tags, manual | Installer and example images, SD + eMMC, for `lts` and `latest` on `ubuntu-24.04-arm` (native); one artifact per image. Every successful run publishes a GitHub release (see below) |
 
 Both use `.github/actions/install-lix`, which installs Lix. The image job

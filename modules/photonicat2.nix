@@ -75,6 +75,16 @@ in
       description = "AIC8800 USB Wi-Fi/Bluetooth driver and firmware for the onboard module.";
     };
 
+    binaryCache.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Use this flake's binary cache (prebuilt kernels, drivers and U-Boot,
+        signed by the flake's CI). Hits only when your nixpkgs matches the
+        flake's lock; otherwise things are built locally as usual.
+      '';
+    };
+
     usbHubWatchdog.enable = lib.mkOption {
       type = lib.types.bool;
       default = true;
@@ -121,6 +131,13 @@ in
           enableRedistributableFirmware = lib.mkDefault true;
         };
       }
+
+      (lib.mkIf cfg.binaryCache.enable {
+        nix.settings = {
+          substituters = [ "https://iakat.github.io/nixos-photonicat2" ];
+          trusted-public-keys = [ (lib.fileContents ../.github/cache-public-key) ];
+        };
+      })
 
       (lib.mkIf cfg.pmu.enable {
         boot.extraModulePackages = [ photonicat-pm ];

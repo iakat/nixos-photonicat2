@@ -1,0 +1,184 @@
+name: Binary cache
+
+# Publishes a signed Nix binary cache with only the Photonicat 2 packages
+# (kernels, out-of-tree modules, U-Boot, tools). Everything else is on
+# cache.nixos.org already.
+#
+#   GitHub Pages (branch `nix-cache`): nix-cache-info + *.narinfo (tiny)
+#   GitHub releases `nix-cache-YYYY-MM`: the NAR files
+#
+# Each .narinfo points at its NAR by absolute release-asset URL, so Pages only
+# ever serves small files. Nothing is ever deleted.
+#
+# Needs: repo secret NIX_SIGNING_KEY, Pages source = branch `nix-cache`, and a
+# public repo (Nix fetches anonymously). See README, "Binary cache".
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: binary-cache
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and sign (${{ matrix.kernel }} kernel)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 360
+    outputs:
+      publish: ${{ steps.export.outputs.publish }}
+    strategy:
+      fail-fast: false
+      matrix:
+        kernel: [lts, latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/install-lix
+
+      - name: Build board packages
+        id: build
+        env:
+          KERNEL: ${{ matrix.kernel }}
+        run: |
+          set -euo pipefail
+          system=$(nix eval --impure --raw --expr builtins.currentSystem)
+          pkg() { echo ".#packages.${system}.$1"; }
+          nix build -L --no-link --print-out-paths \
+            "$(pkg "kernel-${KERNEL}")^*" \
+            "$(pkg "photonicat-pm-${KERNEL}")^*" \
+            "$(pkg "aic8800-usb-${KERNEL}")^*" \
+            "$(pkg uboot)" \
+            "$(pkg rk3576-blobs)" \
+            "$(pkg usb-hub-watchdog)" \
+            "$(pkg flash-tools)" > "$RUNNER_TEMP/paths"
+          cat "$RUNNER_TEMP/paths"
+
+      - name: Export signed NARs
+        id: export
+        env:
+          NIX_SIGNING_KEY: ${{ secrets.NIX_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$NIX_SIGNING_KEY" ]]; then
+            echo "::warning::NIX_SIGNING_KEY is not set; built the packages but not publishing a cache."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          key="$RUNNER_TEMP/signing-key"
+          (umask 077; printf '%s' "$NIX_SIGNING_KEY" > "$key")
+          mapfile -t paths < "$RUNNER_TEMP/paths"
+          nix copy --to "file://$PWD/nix-cache?compression=zstd&secret-key=$key" "${paths[@]}"
+          rm -f "$key"
+
+          # nix copy brings the whole closure; keep only what cache.nixos.org lacks.
+          for ni in nix-cache/*.narinfo; do
+            hash=$(basename "$ni" .narinfo)
+            if curl -sfI "https://cache.nixos.org/${hash}.narinfo" > /dev/null; then
+              rm -f "nix-cache/$(sed -n 's/^URL: //p' "$ni")" "$ni"
+            fi
+          done
+          ls -la nix-cache nix-cache/nar
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        if: steps.export.outputs.publish == 'true'
+        with:
+          name: nix-cache-${{ matrix.kernel }}
+          path: |
+            nix-cache/*.narinfo
+            nix-cache/nar/
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    name: Publish cache
+    needs: build
+    if: needs.build.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: nix-cache-*
+          path: new
+          merge-multiple: true
+
+      - name: Upload new NARs and update the Pages branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          owner="${GITHUB_REPOSITORY%%/*}"
+          repo="${GITHUB_REPOSITORY#*/}"
+          pages_url="https://${owner,,}.github.io/${repo}"
+
+          # The Pages branch holds every narinfo ever published.
+          if git ls-remote --exit-code --heads origin nix-cache > /dev/null; then
+            git fetch --depth 1 origin nix-cache
+            git worktree add site FETCH_HEAD
+            git -C site switch -C nix-cache
+          else
+            git worktree add --orphan -b nix-cache site
+          fi
+
+          # Only paths the cache doesn't have yet; an existing narinfo already
+          # points at its NAR in an earlier release.
+          fresh=()
+          for ni in new/*.narinfo; do
+            [[ -e "site/${ni##*/}" ]] || fresh+=("$ni")
+          done
+          echo "${#fresh[@]} new store paths"
+
+          if ((${#fresh[@]})); then
+            tag="nix-cache-$(date -u +%Y-%m)"
+            gh release view "$tag" > /dev/null 2>&1 ||
+              gh release create "$tag" --latest=false \
+                --title "Nix binary cache ($(date -u +%Y-%m))" \
+                --notes "NAR files for the Nix binary cache at ${pages_url}. Use it as a substituter (see README); these files aren't meant to be downloaded by hand."
+            have=$(gh release view "$tag" --json assets --jq '.assets[].name')
+            nars=()
+            for ni in "${fresh[@]}"; do
+              nar=$(sed -n 's|^URL: nar/||p' "$ni")
+              grep -qxF "$nar" <<< "$have" || nars+=("new/nar/$nar")
+              sed "s|^URL: nar/|URL: https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/|" \
+                "$ni" > "site/${ni##*/}"
+            done
+            if ((${#nars[@]})); then
+              gh release upload "$tag" "${nars[@]}"
+            fi
+          fi
+
+          printf 'StoreDir: /nix/store\nWantMassQuery: 1\nPriority: 50\n' > site/nix-cache-info
+          touch site/.nojekyll
+          count=$(find site -maxdepth 1 -name '*.narinfo' | wc -l)
+          cat > site/index.html <<EOF
+          <!doctype html>
+          <meta charset="utf-8">
+          <title>${repo} Nix binary cache</title>
+          <h1>${repo} Nix binary cache</h1>
+          <p>Signed Nix binary cache for the Photonicat 2 packages (${count} store paths).
+          NAR files are served from this repository's <code>nix-cache-*</code> releases.</p>
+          <pre>substituters = ${pages_url}
+          trusted-public-keys = $(cat .github/cache-public-key)</pre>
+          <p><a href="https://github.com/${GITHUB_REPOSITORY}">Source</a> ·
+          <a href="https://github.com/${GITHUB_REPOSITORY}/releases">Images and releases</a></p>
+          EOF
+
+          cd site
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Pages branch unchanged"
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "Cache update for ${GITHUB_SHA::7} (${#fresh[@]} new paths)"
+          git push origin nix-cache

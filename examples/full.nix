@@ -23,6 +23,7 @@
     };
     wifi.enable = true;
     usbHubWatchdog.enable = true;
+    binaryCache.enable = true; # rebuild on the board without compiling the kernel
   };
 
   networking = {
