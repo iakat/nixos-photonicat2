@@ -2,6 +2,7 @@
 
 > [!WARNING]
 > **ngl this whole repo was vibecoded by a clanker** 🤖 (Claude, an AI). no cap,
+> (humans note: it works tho (im booting it off a microSD))
 > it's hardware enablement for a niche board, so expect jank fr fr. read the
 > code before you flash anything, keep a way to recover through Maskrom, and if
 > it bricks your vibe (or your eMMC) that's on you bestie. bug reports and PRs
