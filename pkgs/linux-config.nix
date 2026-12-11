@@ -363,6 +363,46 @@ lib.genAttrs (map (p: "ARCH_${p}") otherPlatforms) (_: option no)
   BT_RFCOMM = m;
   BT_BNEP = m;
   LEDS_TRIGGER_NETDEV = m;
+
+  # --- Kubernetes: Cilium, kube-proxy, containerd and friends ---
+  # Most of it (BPF, cgroups, namespaces, netfilter, IPVS, VXLAN/Geneve,
+  # WireGuard, IPsec) comes with the software list; these are the rest.
+
+  IP_VS_PROTO_SCTP = y;
+
+  # eBPF tooling: Tetragon, bcc, bpftrace, Cilium's kprobe-based features.
+  IKHEADERS = m;
+  FPROBE = y;
+  FUNCTION_ERROR_INJECTION = y;
+  BPF_KPROBE_OVERRIDE = y;
+  CGROUP_MISC = y;
+
+  # Storage drivers CSI plugins expect: Longhorn (iSCSI, NVMe/TCP),
+  # Rook/Ceph (RBD, CephFS), OpenEBS, democratic-csi.
+  ISCSI_TCP = m;
+  SCSI_ISCSI_ATTRS = m;
+  ISCSI_TARGET = m;
+  TARGET_CORE = m;
+  TCM_IBLOCK = m;
+  TCM_FILEIO = m;
+  TCM_USER2 = m;
+  BLK_DEV_RBD = m;
+  CEPH_FS = m;
+  NVME_TCP = m;
+  NVME_FABRICS = m;
+  NVME_TARGET = m;
+  NVME_TARGET_TCP = m;
+  UIO = m;
+
+  # VMs and sandboxed runtimes: QEMU/libvirt, Kata, Firecracker, KubeVirt.
+  # KVM itself is on (nVHE: the A72/A53 cores have no VHE; vGICv2 on the
+  # GIC-400, so at most 8 vCPUs per guest).
+  VHOST_NET = m;
+  VHOST_VSOCK = m;
+  VHOST_SCSI = m;
+  IOMMUFD = m;
+  VFIO = m;
+  VFIO_PLATFORM = m;
 }
 // lib.optionalAttrs (lib.versionAtLeast series "7.0") {
   # RK3576 NPU via the upstream "rocket" accel driver + rk3576-npu-v14.

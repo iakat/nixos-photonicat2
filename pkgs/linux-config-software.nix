@@ -313,6 +313,7 @@
     DM_ZONED = "m";
     DNS_RESOLVER = "y";
     DST_CACHE = "y";
+    DUMMY = "m";
     ENCRYPTED_KEYS = "m";
     EQUALIZER = "m";
     ETHTOOL_NETLINK = "y";
@@ -1330,6 +1331,7 @@
     DM_ZONED = "m";
     DNS_RESOLVER = "y";
     DST_CACHE = "y";
+    DUMMY = "m";
     ENCRYPTED_KEYS = "m";
     EQUALIZER = "m";
     ETHTOOL_NETLINK = "y";

@@ -52,6 +52,12 @@ Hardware drivers are trimmed to this board; the software side is kept whole.
   IPVS, IPsec/xfrm, qdiscs, bridge, WireGuard, PPP, ...), `crypto/` and the
   arm64 crypto extensions, keyrings, device mapper and md (LUKS, integrity,
   verity, RAID, cache) and dma-buf heaps.
+* **Kubernetes** (also `linux-config.nix`): what Cilium, kube-proxy
+  (nftables, iptables-nft and IPVS modes), containerd and the usual add-ons
+  need on top of that: kprobe/fprobe/kernel headers for
+  Tetragon/bcc/bpftrace, iSCSI,
+  NVMe/TCP, Ceph RBD/CephFS for Longhorn/Rook/OpenEBS, vhost/VFIO for
+  Kata/KubeVirt.
 
 That drops roughly 5,000 hardware modules nixpkgs builds for every other
 arm64 machine, so the kernel builds in a fraction of the time. The
@@ -331,7 +337,15 @@ Everything is set with `mkDefault` where it makes sense, so
   store path, so no `/lib/firmware` is needed. The interface keeps the
   kernel's `wlanN` name, as on Armbian.
 * **NPU** (`latest` only): `/dev/accel/accel0` through the upstream `rocket`
-  driver. Userspace is Mesa's Teflon TFLite delegate.
+  driver. Userspace is Mesa's Teflon TFLite delegate
+  (`${pkgs.mesa}/lib/libteflon.so`).
+* **KVM**: enabled in the kernel. The Cortex-A72/A53 cores have no VHE, so
+  KVM runs in nVHE mode, and the GIC-400 limits guests to 8 vCPUs. It also
+  needs the firmware to start Linux at EL2; check with
+  `dmesg | grep -iE 'EL2|kvm'`, which should say "CPU: All CPU(s) started at
+  EL2" and "Hyp mode initialized successfully". PCIe passthrough with VFIO
+  needs an IOMMU in front of the PCIe controllers, which the RK3576 device
+  tree doesn't describe.
 
 ## Development
 
