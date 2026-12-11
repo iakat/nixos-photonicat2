@@ -1,5 +1,6 @@
 # Photonicat 2 kernel: a nixpkgs kernel + the Armbian rockchip64 patches the
-# board needs for its kernel series + the board DTS.
+# board needs for its kernel series + the board DTS, configured for just this
+# board (linux-config.nix).
 #
 # Supported series are the subdirectories of patches/linux. Each series has
 # its own patch set because Armbian carries a different set per series (e.g.
@@ -33,41 +34,21 @@ let
     patch = patchDir + "/${name}";
   }) patchFiles;
 
-  isSeven = lib.versionAtLeast series "7.0";
 in
 kernel.override (old: {
   kernelPatches = (old.kernelPatches or [ ]) ++ boardPatches;
 
+  # Only the drivers this board can use; see linux-config.nix.
+  defconfig = "defconfig";
+  autoModules = false;
+
+  # Where nixpkgs' common config already decides (e.g. DRM=y), it wins.
   structuredExtraConfig =
-    with lib.kernel;
     (old.structuredExtraConfig or { })
-    // {
-      # RK3576 PWMv4 (backlight, USB hub pinctrl, fan) — added by the patch set.
-      MFD_ROCKCHIP_MFPWM = module;
-      PWM_ROCKCHIP_V4 = module;
-      COUNTER = module;
-      ROCKCHIP_PWM_CAPTURE = module;
+    // lib.mapAttrs (_: lib.mkDefault) (import ./linux-config.nix { inherit lib series; });
 
-      # The photonicat-pm PMU driver is a serdev device on uart10.
-      SERIAL_DEV_BUS = yes;
-      SERIAL_DEV_CTRL_TTYPORT = yes;
-
-      # Onboard GL3523 USB hub (usb5e3,610/620) power/reset sequencing; the
-      # USB hub watchdog rebinds through this driver.
-      USB_ONBOARD_DEV = module;
-
-      # Storage/boot path: eMMC (sdhci-of-dwcmshc), SD (dw_mmc), NVMe on PCIe.
-      MMC_SDHCI_OF_DWCMSHC = lib.mkDefault module;
-      MMC_DW_ROCKCHIP = lib.mkDefault module;
-      PCIE_ROCKCHIP_DW_HOST = lib.mkDefault yes;
-      PHY_ROCKCHIP_NANENG_COMBO_PHY = lib.mkDefault module;
-    }
-    // lib.optionalAttrs isSeven {
-      # RK3576 NPU via the upstream "rocket" accel driver + rk3576-npu-v14.
-      DRM_ACCEL = yes;
-      DRM_ACCEL_ROCKET = module;
-    };
-
-  # ignoreConfigErrors stays false: an option that stops applying on a new
-  # point release must break the build, not boot a kernel without e.g. PWM.
+  # nixpkgs' common config sets sub-options of drivers we leave out (e.g.
+  # 8139TOO_PIO), which kconfig reports as unused. Our own options are
+  # verified by the kernel-config-* flake checks instead.
+  ignoreConfigErrors = true;
 })

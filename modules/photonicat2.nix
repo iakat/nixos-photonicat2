@@ -109,6 +109,9 @@ in
           # The last console= becomes /dev/console (systemd's output).
           kernelParams = lib.optional cfg.serialConsole "console=ttyS0,1500000n8" ++ [ "console=tty1" ];
 
+          # The defaults are PC drivers (ahci, sata_*, hid_*, ...) that the
+          # board's trimmed kernel doesn't build; list what the board needs.
+          initrd.includeDefaultModules = lib.mkDefault false;
           initrd.availableKernelModules = [
             "sdhci_of_dwcmshc" # eMMC
             "dw_mmc_rockchip" # SD card
@@ -120,6 +123,9 @@ in
             "xhci_plat_hcd"
             "dwc3"
             "onboard_usb_dev"
+            "sd_mod"
+            "usbhid" # keyboard in stage 1
+            "hid_generic"
           ];
         };
 

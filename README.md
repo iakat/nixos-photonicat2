@@ -38,6 +38,34 @@ Both kernel series are pinned (`linux_6_18`, `linux_7_3`) rather than
 following `linux_latest`. When nixpkgs' `linux_latest` moves to a new series,
 the `kernel-latest` flake check fails, saying the patches need porting.
 
+### Trimmed kernel config
+
+The kernels are configured for this board only (`pkgs/linux-config.nix`):
+the arm64 defconfig with every SoC platform except Rockchip switched off,
+nixpkgs' common NixOS options, the drivers for every enabled device-tree
+node, plus what plugs into the board: NVMe, 5G/LTE modems (USB, MHI, T7xx),
+common PCIe/USB Wi-Fi and Bluetooth, USB serial/Ethernet/storage/audio. On
+the software side it keeps what NixOS and a router need: nftables with flow
+offload, WireGuard/IPsec, PPPoE/L2TP, cake/fq_codel, LUKS/LVM/RAID, and the
+usual filesystems.
+
+That is about 1,000–1,100 modules instead of nixpkgs' ~7,400, so the kernel
+builds in a fraction of the time. The `kernel-config-*` flake checks verify that every
+driver listed there really ends up in the generated `.config`.
+
+Missing a driver? Add it from your own configuration:
+
+```nix
+boot.kernelPatches = [{
+  name = "my-drivers";
+  patch = null;
+  structuredExtraConfig = with lib.kernel; { USB_SERIAL_MOS7840 = module; };
+}];
+```
+
+That builds your own kernel (no binary cache). If it is something others
+would want too, a PR adding it to `pkgs/linux-config.nix` is welcome.
+
 ## What's in the flake
 
 ```

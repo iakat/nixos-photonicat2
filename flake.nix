@@ -182,6 +182,29 @@
               "touch $out"
           );
         }
+        # Every driver linux-config.nix asks for (m or y) made it into .config.
+        // lib.genAttrs' [ "lts" "latest" ] (
+          k:
+          let
+            kernel = pkgs.photonicat2."linuxPackages_${k}".kernel;
+            wanted = lib.filterAttrs (_: v: v.tristate or null != "n") (
+              import ./pkgs/linux-config.nix {
+                inherit lib;
+                series = lib.versions.majorMinor kernel.version;
+              }
+            );
+          in
+          lib.nameValuePair "kernel-config-${k}" (
+            pkgs.buildPackages.runCommand "photonicat2-kernel-config-${k}" { } ''
+              missing=0
+              ${lib.concatMapStrings (sym: ''
+                grep -qE '^CONFIG_${sym}=(y|m)$' ${kernel.configfile} ||
+                  { echo "missing: CONFIG_${sym}"; missing=1; }
+              '') (builtins.attrNames wanted)}
+              [ "$missing" = 0 ] && touch $out
+            ''
+          )
+        )
       );
 
       # Host-side tools: run on your PC, not on the board.

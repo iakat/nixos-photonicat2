@@ -57,11 +57,6 @@ in
     # image is board specific and lists its own initrd modules.
     hardware.enableAllHardware = lib.mkForce false;
 
-    boot.initrd.availableKernelModules = [
-      "usbhid"
-      "hid_generic"
-    ];
-
     # sd-image.nix sets its own name at normal priority.
     image.baseName = lib.mkForce "${cfg.name}-${cfg.target}-${config.hardware.photonicat2.kernel}-${config.system.nixos.label}";
 

@@ -37,6 +37,11 @@ stdenv.mkDerivation {
   ];
 
   postPatch = ''
+    # Some sources are CRLF, most patches LF (one is CRLF): GNU patch rejects
+    # the mix. Normalize text files only; firmware blobs stay untouched.
+    find src debian/patches -type f \( -name '*.[ch]' -o -name '*.patch' \
+      -o -name Makefile -o -name Kconfig -o -name Kbuild \) \
+      -exec sed -i 's/\r$//' {} +
     QUILT_PATCHES=debian/patches quilt push -a --quiltrc=/dev/null
 
     grep -rl '/lib/firmware' src/USB/driver_fw/drivers | while read -r f; do
@@ -45,9 +50,14 @@ stdenv.mkDerivation {
   '';
 
   # Build like the DKMS config does: one kbuild invocation per module dir.
+  moduleDirs = [
+    "src/USB/driver_fw/drivers/aic8800"
+    "src/USB/driver_fw/drivers/aic_btusb"
+  ];
+
   buildPhase = ''
     runHook preBuild
-    for d in src/USB/driver_fw/drivers/aic8800 src/USB/driver_fw/drivers/aic_btusb; do
+    for d in $moduleDirs; do
       make -j$NIX_BUILD_CORES ${lib.escapeShellArgs kernelModuleMakeFlags} \
         -C ${kernel.dev}/lib/modules/${kernel.modDirVersion}/build \
         M=$PWD/$d modules
@@ -55,13 +65,16 @@ stdenv.mkDerivation {
     runHook postBuild
   '';
 
+  # kbuild's modules_install signs the modules and writes the *.ko.cer
+  # certificates that NixOS' module aggregation expects.
   installPhase = ''
     runHook preInstall
-    moddir=$out/lib/modules/${kernel.modDirVersion}/extra/aic8800
-    install -Dm444 -t $moddir \
-      src/USB/driver_fw/drivers/aic8800/aic_load_fw/aic_load_fw.ko \
-      src/USB/driver_fw/drivers/aic8800/aic8800_fdrv/aic8800_fdrv.ko \
-      src/USB/driver_fw/drivers/aic_btusb/aic_btusb.ko
+    for d in $moduleDirs; do
+      make ${lib.escapeShellArgs kernelModuleMakeFlags} \
+        -C ${kernel.dev}/lib/modules/${kernel.modDirVersion}/build \
+        M=$PWD/$d INSTALL_MOD_PATH=$out INSTALL_MOD_DIR=extra/aic8800 \
+        modules_install
+    done
 
     mkdir -p $firmware/lib/firmware/aic8800_fw/USB
     cp -r src/USB/driver_fw/fw/* $firmware/lib/firmware/aic8800_fw/USB/
