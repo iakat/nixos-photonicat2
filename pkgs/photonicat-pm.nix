@@ -22,6 +22,16 @@ stdenv.mkDerivation (finalAttrs: {
 
   sourceRoot = "${finalAttrs.src.name}/src";
 
+  # Linux 7.x: the device_node variant became *_child_cooling_device_register
+  # (the old name now takes a u32 cooling-device id). Follow the headers.
+  postPatch = ''
+    if grep -q devm_thermal_of_child_cooling_device_register \
+        ${kernel.dev}/lib/modules/${kernel.modDirVersion}/source/include/linux/thermal.h; then
+      substituteInPlace pcat-pm-fan.c \
+        --replace-fail devm_thermal_of_cooling_device_register devm_thermal_of_child_cooling_device_register
+    fi
+  '';
+
   nativeBuildInputs = kernel.moduleBuildDependencies;
   hardeningDisable = [
     "pic"
