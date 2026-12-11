@@ -40,18 +40,33 @@ the `kernel-latest` flake check fails, saying the patches need porting.
 
 ### Trimmed kernel config
 
-The kernels are configured for this board only (`pkgs/linux-config.nix`):
-the arm64 defconfig with every SoC platform except Rockchip switched off,
-nixpkgs' common NixOS options, the drivers for every enabled device-tree
-node, plus what plugs into the board: NVMe, 5G/LTE modems (USB, MHI, T7xx),
-common PCIe/USB Wi-Fi and Bluetooth, USB serial/Ethernet/storage/audio. On
-the software side it keeps what NixOS and a router need: nftables with flow
-offload, WireGuard/IPsec, PPPoE/L2TP, cake/fq_codel, LUKS/LVM/RAID, and the
-usual filesystems.
+Hardware drivers are trimmed to this board; the software side is kept whole.
 
-That is about 1,000–1,100 modules instead of nixpkgs' ~7,400, so the kernel
-builds in a fraction of the time. The `kernel-config-*` flake checks verify that every
-driver listed there really ends up in the generated `.config`.
+* **Hardware** (`pkgs/linux-config.nix`): the arm64 defconfig with every SoC
+  platform except Rockchip switched off, the drivers for every enabled
+  device-tree node, plus what plugs into the board: NVMe, 5G/LTE modems (USB,
+  MHI, T7xx), common PCIe/USB Wi-Fi (MT7921/MT7925, ath9k, ath11k/12k,
+  RTW88/89, Intel) and Bluetooth, USB serial/Ethernet/storage/audio.
+* **Software** (`pkgs/linux-config-software.nix`, generated): everything
+  nixpkgs' stock kernel enables under `net/` (netfilter, nftables, ipset,
+  IPVS, IPsec/xfrm, qdiscs, bridge, WireGuard, PPP, ...), `crypto/` and the
+  arm64 crypto extensions, keyrings, device mapper and md (LUKS, integrity,
+  verity, RAID, cache) and dma-buf heaps.
+
+That drops roughly 5,000 hardware modules nixpkgs builds for every other
+arm64 machine, so the kernel builds in a fraction of the time. The
+`kernel-config-*` flake checks verify that every hardware driver listed in
+`linux-config.nix` really ends up in the generated `.config`.
+
+Regenerate the software list when bumping a kernel series:
+
+```sh
+python3 scripts/gen-linux-config-software.py \
+  <stock 6.18 .config> <linux-6.18 tree> <stock 7.3 .config> <linux-7.3 tree> \
+  > pkgs/linux-config-software.nix
+```
+
+(The script's header shows how to get nixpkgs' stock config.)
 
 Missing a driver? Add it from your own configuration:
 
@@ -296,6 +311,7 @@ machine: `nixos-rebuild switch --flake .#pcat --target-host root@pcat`.
 | `hardware.photonicat2.pmu.enable` | `true` | photonicat-pm: battery, charger, RTC, fan, LEDs, power button |
 | `hardware.photonicat2.pmu.buttonMode` | `null` | `poweroff` / `input` / `ignore` (`null` = driver default `poweroff`) |
 | `hardware.photonicat2.wifi.enable` | `true` | AIC8800 USB Wi-Fi + BT driver and firmware |
+| `hardware.photonicat2.npu.enable` | `true` with the 7.x kernel | RK3576 NPU via the `rocket` driver; enables Mesa, whose Teflon TensorFlow Lite delegate is `${pkgs.mesa}/lib/libteflon.so` |
 | `hardware.photonicat2.binaryCache.enable` | `false` | Add this flake's binary cache to `nix.settings` |
 | `hardware.photonicat2.usbHubWatchdog.enable` | `true` | Rebind the onboard GL3523 hubs if a warm reboot half-attached them |
 | `hardware.photonicat2.image.target` | `"sd"` | Image module only: `"sd"` or `"emmc"` labels |

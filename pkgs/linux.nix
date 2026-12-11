@@ -43,9 +43,16 @@ kernel.override (old: {
   autoModules = false;
 
   # Where nixpkgs' common config already decides (e.g. DRM=y), it wins.
+  # The generated software list is optional: an option it names may not
+  # exist in this series.
   structuredExtraConfig =
     (old.structuredExtraConfig or { })
-    // lib.mapAttrs (_: lib.mkDefault) (import ./linux-config.nix { inherit lib series; });
+    // lib.mapAttrs (_: lib.mkDefault) (
+      lib.mapAttrs (_: v: lib.kernel.option (if v == "y" then lib.kernel.yes else lib.kernel.module)) (
+        (import ./linux-config-software.nix).${series} or { }
+      )
+      // import ./linux-config.nix { inherit lib series; }
+    );
 
   # nixpkgs' common config sets sub-options of drivers we leave out (e.g.
   # 8139TOO_PIO), which kconfig reports as unused. Our own options are

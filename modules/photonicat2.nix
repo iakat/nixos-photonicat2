@@ -75,6 +75,17 @@ in
       description = "AIC8800 USB Wi-Fi/Bluetooth driver and firmware for the onboard module.";
     };
 
+    npu.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = cfg.kernel == "latest";
+      defaultText = lib.literalExpression ''config.hardware.photonicat2.kernel == "latest"'';
+      description = ''
+        Use the RK3576 NPU (2 cores, 6 TOPS) through the upstream "rocket"
+        driver and Mesa's Teflon TensorFlow Lite delegate
+        (`''${pkgs.mesa}/lib/libteflon.so`). Needs the 7.x kernel.
+      '';
+    };
+
     binaryCache.enable = lib.mkOption {
       type = lib.types.bool;
       default = false;
@@ -150,6 +161,18 @@ in
         boot.extraModprobeConfig = lib.mkIf (cfg.pmu.buttonMode != null) ''
           options photonicat-pm button_mode=${cfg.pmu.buttonMode}
         '';
+      })
+
+      (lib.mkIf cfg.npu.enable {
+        assertions = [
+          {
+            assertion = lib.versionAtLeast config.boot.kernelPackages.kernel.version "7.0";
+            message = "hardware.photonicat2.npu.enable needs the 7.x kernel (hardware.photonicat2.kernel = \"latest\").";
+          }
+        ];
+        # rocket autoloads from the DT; /dev/accel/* is group render (systemd).
+        boot.kernelModules = [ "rocket" ];
+        hardware.graphics.enable = true; # Mesa, which ships libteflon.so
       })
 
       (lib.mkIf cfg.wifi.enable {
