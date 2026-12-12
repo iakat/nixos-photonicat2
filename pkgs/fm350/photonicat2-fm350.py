@@ -35,10 +35,11 @@ from collections import deque
 from hashlib import sha256
 
 USB_IDS = {("0e8d", "7126"), ("0e8d", "7127")}
-# AT port guesses per product, by USB interface number: mode 40 (7126) has
-# it on ttyUSB2 and mode 41 (7127) on ttyUSB4 (OpenWrt forum). Every other
-# vendor-specific interface is tried after these.
-AT_IFACE_PREFERENCE = {"7126": [5], "7127": [7]}
+# AT port per product, by USB interface number. 7127 (mode 41): interface 6
+# (ttyUSB3), seen on a Photonicat 2. 7126 (mode 40): interface 5 (ttyUSB2),
+# per the OpenWrt forum. Every other vendor-specific interface is tried
+# after these.
+AT_IFACE_PREFERENCE = {"7126": [5], "7127": [6]}
 RFKILL_NAME = "rfkill-usb-wwan"
 STATUS_DIR = "/run/photonicat2-fm350"
 STATUS_FILE = STATUS_DIR + "/status.json"
