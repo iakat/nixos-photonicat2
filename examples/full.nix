@@ -23,6 +23,11 @@
     };
     wifi.enable = true;
     usbHubWatchdog.enable = true;
+    # Fibocom FM350-GL in the 5G slot (USB): connection service, see README.
+    # fm350 = {
+    #   enable = true;
+    #   apn = "internet";
+    # };
     binaryCache.enable = true; # rebuild on the board without compiling the kernel
   };
 

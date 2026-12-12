@@ -98,6 +98,7 @@ jobs:
             "$(pkg uboot)" \
             "$(pkg rk3576-blobs)" \
             "$(pkg usb-hub-watchdog)" \
+            "$(pkg fm350)" \
             "$(pkg flash-tools)" | tee "$RUNNER_TEMP/paths"
 
       - name: Export (signed if NIX_SIGNING_KEY is set)

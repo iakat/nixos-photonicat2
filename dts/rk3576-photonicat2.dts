@@ -250,18 +250,24 @@
 		pinctrl-names = "default";
 		pinctrl-0 = <&rf_pwr_en_n>;
 		radio-type = "wlan";
-		reset-gpios = <&gpio0 RK_PC0 GPIO_ACTIVE_HIGH>;
 		shutdown-gpios = <&gpio1 RK_PC6 GPIO_ACTIVE_HIGH>;
 	};
 
+	/*
+	 * M.2 B-key 5G slot (USB 3.0). GPIO0_C0 switches the slot's power and
+	 * GPIO0_B7 drives the module's RESET# (through an inverter), as in
+	 * photonicat's own DTS. Armbian hangs the power switch off the Wi-Fi
+	 * rfkill instead; here "rfkill block wwan" really powers the modem off,
+	 * which is how the modem service power-cycles a wedged module.
+	 */
 	rfkill-usb-wwan {
 		compatible = "rfkill-gpio";
 		label = "rfkill-usb-wwan";
 		pinctrl-names = "default";
-		pinctrl-0 = <&rst_5g_1v8_h>;
+		pinctrl-0 = <&wwan_pwr_en &rst_5g_1v8_h>;
 		radio-type = "wwan";
 		reset-gpios = <&gpio0 RK_PB7 GPIO_ACTIVE_LOW>;
-		shutdown-gpios = <&gpio0 RK_PB5 GPIO_ACTIVE_HIGH>;
+		shutdown-gpios = <&gpio0 RK_PC0 GPIO_ACTIVE_HIGH>;
 	};
 };
 
@@ -331,6 +337,16 @@
 		     &eth1m0_rgmii_bus
 		     &ethm0_clk1_25m_out>;
 	status = "okay";
+};
+
+&gpio0 {
+	/* 5G slot W_DISABLE#: high = radio on (AT+CFUN still controls it). */
+	wwan-airplane-ctrl-hog {
+		gpio-hog;
+		gpios = <RK_PB5 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "wwan-airplane-ctrl";
+	};
 };
 
 &gpu {
@@ -865,7 +881,11 @@
 
 	rfkill {
 		rst_5g_1v8_h: 5g-rst-1v8-h {
-			rockchip,pins = <0 RK_PB7 RK_FUNC_GPIO &pcfg_pull_none>;
+			rockchip,pins = <0 RK_PB7 RK_FUNC_GPIO &pcfg_pull_up>;
+		};
+
+		wwan_pwr_en: wwan-pwr-en {
+			rockchip,pins = <0 RK_PC0 RK_FUNC_GPIO &pcfg_pull_down>;
 		};
 
 		m2_bt_en: m2-bt-en {

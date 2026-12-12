@@ -25,6 +25,7 @@ in
     rk3576-blobs = self.callPackage ./pkgs/rk3576-blobs.nix { };
     uboot = self.callPackage ./pkgs/uboot.nix { };
     usb-hub-watchdog = self.callPackage ./pkgs/usb-hub-watchdog.nix { };
+    fm350 = self.callPackage ./pkgs/fm350 { };
     flash-tools = self.callPackage ./pkgs/flash-tools.nix { };
     maskrom-flash = self.callPackage ./pkgs/maskrom-flash.nix { };
 

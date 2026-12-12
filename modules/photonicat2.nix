@@ -3,6 +3,7 @@
   config,
   lib,
   pkgs,
+  utils,
   ...
 }:
 
@@ -94,6 +95,120 @@ in
         signed by the flake's CI). Hits only when your nixpkgs matches the
         flake's lock; otherwise things are built locally as usual.
       '';
+    };
+
+    fm350 = {
+      enable = lib.mkEnableOption ''
+        a Fibocom FM350-GL 5G module in the M.2 slot, over USB: a service
+        that brings the data connection up with AT commands on the module's
+        RNDIS interface (ModemManager only handles the PCIe flavour), and
+        power-cycles the slot when the module is missing or wedged. Status:
+        `photonicat2-fm350 status`
+      '';
+
+      apn = lib.mkOption {
+        type = lib.types.str;
+        default = "";
+        example = "internet";
+        description = ''
+          Access point name. Empty keeps whatever the module has stored, which
+          is usually the network's default.
+        '';
+      };
+
+      pdpType = lib.mkOption {
+        type = lib.types.enum [
+          "IP"
+          "IPV6"
+          "IPV4V6"
+        ];
+        default = "IPV4V6";
+        description = "PDP type for the APN (only applied when `apn` is set).";
+      };
+
+      auth = {
+        type = lib.mkOption {
+          type = lib.types.enum [
+            "none"
+            "pap"
+            "chap"
+          ];
+          default = "none";
+          description = "APN authentication.";
+        };
+        username = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          description = "APN user name.";
+        };
+        passwordFile = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          example = "/run/secrets/apn-password";
+          description = "File holding the APN password (read at runtime, not copied to the store).";
+        };
+      };
+
+      pinFile = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "/run/secrets/sim-pin";
+        description = ''
+          File holding the SIM PIN, if the SIM asks for one. A rejected PIN is
+          tried only once, so a typo can't lock the SIM.
+        '';
+      };
+
+      interface = lib.mkOption {
+        type = lib.types.str;
+        default = "wwan0";
+        description = "Name for the module's RNDIS network interface.";
+      };
+
+      routeMetric = lib.mkOption {
+        type = lib.types.int;
+        default = 700;
+        description = ''
+          Metric of the default route through the modem. NetworkManager uses
+          100 for Ethernet and 600 for Wi-Fi, so by default 5G is the fallback
+          uplink.
+        '';
+      };
+
+      defaultRoute = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Add a default route (and DNS routing domain `~.`) through the modem.";
+      };
+
+      dns = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Hand the network's DNS servers to systemd-resolved or resolvconf.";
+      };
+
+      extraAtCommands = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        example = [ "AT+GTACT=20,6,3,0" ];
+        description = ''
+          AT commands run once the SIM is unlocked, before the radio goes on
+          (band or RAT locks and the like).
+        '';
+      };
+
+      atPort = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "/dev/ttyUSB4";
+        description = "AT command port. null: probe the module's serial ports.";
+      };
+
+      debug = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Log every AT command and response.";
+      };
     };
 
     usbHubWatchdog.enable = lib.mkOption {
@@ -188,6 +303,84 @@ in
           linkConfig.NamePolicy = "kernel";
         };
       })
+
+      (lib.mkIf cfg.fm350.enable (
+        let
+          m = cfg.fm350;
+          fm350 = pkgs.photonicat2.fm350;
+          args = lib.cli.toCommandLineGNU { } {
+            inherit (m) apn interface;
+            pdp-type = m.pdpType;
+            auth = m.auth.type;
+            username = m.auth.username;
+            password-file = m.auth.passwordFile;
+            pin-file = m.pinFile;
+            metric = m.routeMetric;
+            at-port = m.atPort;
+            no-default-route = !m.defaultRoute;
+            no-dns = !m.dns;
+            extra-at = m.extraAtCommands;
+          };
+        in
+        {
+          # option (AT ports) and rndis_host load from the USB ids by
+          # themselves; rfkill_gpio switches the slot's power.
+          boot.kernelModules = [ "rfkill_gpio" ];
+
+          environment.systemPackages = [ fm350 ];
+
+          # Keep ModemManager off the module's serial ports and
+          # NetworkManager/dhcpcd off its interface: the service owns both.
+          services.udev.extraRules = ''
+            ACTION!="remove", SUBSYSTEMS=="usb", ATTRS{idVendor}=="0e8d", ATTRS{idProduct}=="7126|7127", ENV{ID_MM_DEVICE_IGNORE}="1"
+            ACTION!="remove", SUBSYSTEM=="net", SUBSYSTEMS=="usb", ATTRS{idVendor}=="0e8d", ATTRS{idProduct}=="7126|7127", ENV{NM_UNMANAGED}="1"
+          '';
+          networking.dhcpcd.denyInterfaces = [ m.interface ];
+
+          systemd = {
+            # Name the interface before anything else sees it.
+            network.links."40-photonicat2-fm350" = {
+              matchConfig = {
+                Driver = "rndis_host";
+                Property = [
+                  "ID_VENDOR_ID=0e8d"
+                  "ID_MODEL_ID=712[67]"
+                ];
+              };
+              linkConfig.Name = m.interface;
+            };
+            network.networks."10-photonicat2-fm350" = lib.mkIf config.systemd.network.enable {
+              matchConfig.Name = m.interface;
+              linkConfig.Unmanaged = true;
+            };
+
+            services.photonicat2-fm350 = {
+              description = "Fibocom FM350-GL 5G connection";
+              wantedBy = [ "multi-user.target" ];
+              # Let systemd-rfkill restore its saved state first; the service
+              # unblocks the slot itself.
+              after = [ "systemd-rfkill.service" ];
+              path = [
+                pkgs.iproute2
+                config.systemd.package # resolvectl
+              ]
+              ++ lib.optional config.networking.resolvconf.enable config.networking.resolvconf.package;
+              serviceConfig = {
+                ExecStart = utils.escapeSystemdExecArgs (
+                  [ (lib.getExe fm350) ] ++ lib.optional m.debug "--debug" ++ [ "run" ] ++ args
+                );
+                Restart = "always";
+                RestartSec = "20s";
+                # 3 = bad/missing SIM or PIN: retrying won't help (or locks the SIM).
+                RestartPreventExitStatus = 3;
+                RuntimeDirectory = "photonicat2-fm350";
+                RuntimeDirectoryPreserve = true;
+              };
+              unitConfig.StartLimitIntervalSec = 0;
+            };
+          };
+        }
+      ))
 
       (lib.mkIf cfg.usbHubWatchdog.enable {
         systemd.services.photonicat2-usb-hub-watchdog = {

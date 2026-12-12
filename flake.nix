@@ -134,6 +134,7 @@
             uboot
             rk3576-blobs
             usb-hub-watchdog
+            fm350
             flash-tools
             ;
           kernel-lts = p.linuxPackages_lts.kernel;

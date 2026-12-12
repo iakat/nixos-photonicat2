@@ -320,6 +320,8 @@ machine: `nixos-rebuild switch --flake .#pcat --target-host root@pcat`.
 | `hardware.photonicat2.wifi.enable` | `true` | AIC8800 USB Wi-Fi + BT driver and firmware |
 | `hardware.photonicat2.npu.enable` | `true` with the 7.x kernel | RK3576 NPU via the `rocket` driver; enables Mesa, whose Teflon TensorFlow Lite delegate is `${pkgs.mesa}/lib/libteflon.so` |
 | `hardware.photonicat2.binaryCache.enable` | `false` | Add this flake's binary cache to `nix.settings` |
+| `hardware.photonicat2.fm350.enable` | `false` | Fibocom FM350-GL 5G module over USB: connection service (see below) |
+| `hardware.photonicat2.fm350.apn` | `""` | APN; empty keeps the module's stored one. Also `pdpType`, `auth.*`, `pinFile`, `interface` (`wwan0`), `routeMetric` (700), `extraAtCommands`, `atPort`, `debug` |
 | `hardware.photonicat2.usbHubWatchdog.enable` | `true` | Rebind the onboard GL3523 hubs if a warm reboot half-attached them |
 | `hardware.photonicat2.image.target` | `"sd"` | Image module only: `"sd"` or `"emmc"` labels |
 
@@ -337,6 +339,45 @@ Everything is set with `mkDefault` where it makes sense, so
   through `request_firmware()`. The package rewrites that path to its own
   store path, so no `/lib/firmware` is needed. The interface keeps the
   kernel's `wlanN` name, as on Armbian.
+* **5G slot**: the M.2 B-key slot is wired to USB 3.0 only. Its power
+  switch (GPIO0_C0) and RESET# (GPIO0_B7) are the `rfkill-usb-wwan` rfkill
+  switch, as in photonicat's own DTS. `rfkill block wwan` cuts the module's
+  power. W_DISABLE# (GPIO0_B5) is held high. Armbian's DTS hangs the power
+  switch off the Wi-Fi rfkill instead.
+* **Fibocom FM350-GL** (`fm350.enable`): over USB the module shows up as
+  `0e8d:7127` (or `0e8d:7126`, depending on `AT+GTUSBMODE`). It has an RNDIS
+  interface and serial ports, handled by mainline `rndis_host` and `option`.
+  ModemManager only supports the PCIe flavour (`14c3:4d75`), so
+  `photonicat2-fm350.service` does the job with AT commands. It unlocks the
+  SIM (`pinFile`), sets the APN and attaches. Then it activates PDP context 1
+  and puts the address, a default route (metric 700, so behind Ethernet and
+  Wi-Fi) and DNS on `wwan0`. It reconnects when the network drops the
+  session. If the module doesn't enumerate or stops answering, the service
+  power-cycles the slot, which also fixes the module hanging after a warm
+  reboot. It also runs ModemManager's FCC unlock when the radio refuses to
+  switch on. ModemManager, NetworkManager and dhcpcd are told to leave the
+  module alone.
+
+  ```nix
+  hardware.photonicat2.fm350 = {
+    enable = true;
+    apn = "internet";              # your carrier's APN
+    # pinFile = "/etc/secrets/sim-pin";
+  };
+  ```
+
+  ```sh
+  photonicat2-fm350 status         # operator, technology, signal, addresses
+  journalctl -u photonicat2-fm350 -f
+  sudo systemctl stop photonicat2-fm350
+  sudo photonicat2-fm350 at ATI 'AT+CSQ' 'AT+GTCCINFO?'
+  sudo photonicat2-fm350 power-cycle
+  ```
+
+  IPv4 is configured from `AT+CGPADDR`, because the module runs no DHCP
+  server. IPv6 comes from router advertisements (`accept_ra=2`). A module
+  that enumerates on PCIe (`lspci` shows `14c3:4d75`) is not this path: use
+  ModemManager with the `14c3` FCC unlock script.
 * **NPU** (`latest` only): `/dev/accel/accel0` through the upstream `rocket`
   driver. Userspace is Mesa's Teflon TFLite delegate
   (`${pkgs.mesa}/lib/libteflon.so`).
